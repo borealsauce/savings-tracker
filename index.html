@@ -53,8 +53,9 @@ tr.cur td{background:#e8b92326!important;font-weight:700}
 .editbar button.ghost{background:transparent;color:var(--gold);border:1px solid var(--gb)}
 .editbar .hint{color:var(--muted);font-size:12px}
 input.apy{width:70px;font:600 14px Inter;padding:6px 8px;border:1px solid var(--gb);border-radius:8px;background:#0c0c0c;color:var(--txt);text-align:right}
-input.bal{width:140px;font:600 14px Inter;padding:6px 8px;border:1px solid var(--gb);border-radius:8px;background:#0c0c0c;color:var(--txt);text-align:right}
-input.bal:focus{outline:1px solid var(--gold)}
+input.bal,input.inc{width:140px;font:600 14px Inter;padding:6px 8px;border:1px solid var(--gb);border-radius:8px;background:#0c0c0c;color:var(--txt);text-align:right}
+input.inc{width:110px}
+input.bal:focus,input.inc:focus,input.apy:focus{outline:1px solid var(--gold)}
 td.ed{padding:4px 8px!important}
 button.pubbtn,button.delbtn{font:600 11px Inter;padding:3px 8px;border-radius:999px;cursor:pointer;border:1px solid var(--gb);background:transparent;color:var(--gold);margin-left:6px;vertical-align:middle;white-space:nowrap}
 button.pubbtn:disabled{opacity:.35;cursor:default}
@@ -150,6 +151,7 @@ const LS='savings_balances_v1';
 const LSA='savings_apy_v1';
 const LSC='savings_custom_v1';
 const LSH='savings_hidden_v1';
+const LSS='savings_schwab_v1';
 const PUBAPY={};
 let PUBACC=[];
 function loadJSON(key,d){try{const v=localStorage.getItem(key);return v==null?d:JSON.parse(v)}catch(e){return d}}
@@ -157,8 +159,32 @@ function loadEdits(){return loadJSON(LS,{})}
 function loadApy(){return loadJSON(LSA,{})}
 function loadCustom(){const a=loadJSON(LSC,[]);return Array.isArray(a)?a:[]}
 function loadHidden(){const a=loadJSON(LSH,[]);return Array.isArray(a)?a:[]}
+function loadSchwab(){const v=loadJSON(LSS,{});return v&&typeof v==='object'&&!Array.isArray(v)?v:{}}
+const isNwm=a=>!!a&&(a.k==='nwm'||(!a.custom&&/northwestern|nw\s*mutual/i.test(a.name||'')));
+function collectPos(x,out){if(Array.isArray(x))x.forEach(v=>collectPos(v,out));else if(x&&typeof x==='object')out.push(x)}
+function schwabPositions(){
+  const out=[],dp=(D&&D.div_proj)||{},schwab=((D&&D.acc)||[]).concat(PUBACC).find(a=>a&&a.k==='schwab')||{};
+  ['positions','holdings','rows','items','tickers','divs','div_positions'].forEach(k=>{collectPos(dp[k],out);collectPos(schwab[k],out)});
+  collectPos(D&&D.div_positions,out);
+  collectPos(D&&D.div_by_ticker,out);
+  return out;
+}
+function posYield(p){
+  const raw=p.yield??p.yld??p.apy??p.div_yield??p.yield_pct??p.rate??p.divYield;
+  if(raw!=null&&isFinite(+raw)){const v=+raw;return v>0&&v<=1?r2(v*100):+v}
+  const val=+(p.mv??p.value??p.bal??p.mkt??p.market_value??p.equity??p.marketValue);
+  const inc=+(p.ann??p.annual??p.div_ann??p.income??p.proj??p.div??p.gross??p.est_ann??p.annual_income);
+  if(isFinite(val)&&val&&isFinite(inc))return inc/val*100;
+  return null;
+}
+function avgSchwabYield(bal,divAnn){
+  const ys=schwabPositions().map(posYield).filter(v=>v!=null&&isFinite(v));
+  if(ys.length)return r2(ys.reduce((s,v)=>s+v,0)/ys.length);
+  if(bal&&divAnn!=null&&isFinite(+divAnn))return r2(+divAnn/bal*100);
+  return 0;
+}
 const IA=()=>D.acc.filter(a=>!a.noint);
-const CA=()=>D.acc.filter(a=>a.k!=='schwab'&&!a.noint);
+const CA=()=>D.acc.filter(a=>a.k!=='schwab'&&!isNwm(a)&&!a.noint);
 function applyEdits(){
   const e=loadEdits(),ea=loadApy(),hidden=new Set(loadHidden()),custom=loadCustom();
   const histKeep=(D.hist&&D.hist.length)?D.hist.map(r=>r[0]):[];
@@ -167,12 +193,23 @@ function applyEdits(){
   custom.forEach(c=>{if(!hidden.has(c.k))D.acc.push({k:c.k,name:c.name,bal:+c.bal||0,apy:+c.apy||0,noint:!!c.noint,notes:c.notes||'',custom:true})});
   D.acc.forEach(a=>{
     colorFor(a.k);
+    if(isNwm(a)){a.noint=false;if(a.apy==null||!isFinite(+a.apy))a.apy=5}
     if(e[a.k]!=null&&isFinite(+e[a.k]))a.bal=+e[a.k];
-    if(!a.noint&&ea[a.k]!=null&&isFinite(+ea[a.k]))a.apy=+ea[a.k];
+    if(!a.noint&&a.k!=='schwab'&&ea[a.k]!=null&&isFinite(+ea[a.k]))a.apy=+ea[a.k];
     if(a.k==='schwab'&&(a.div_ann!=null||(D.div_proj&&D.div_proj.ann!=null))){
-      a.div_ann=a.div_ann!=null?a.div_ann:D.div_proj.ann; a.div_mon=a.div_mon!=null?a.div_mon:D.div_proj.mon;
-      if(a.apy){a.ann=r2(a.bal*a.apy/100);a.mon=r2(a.ann/12)}
-      else{a.ann=a.div_ann;a.mon=a.div_mon;a.income='dividends'}
+      a.div_ann=a.div_ann!=null?a.div_ann:D.div_proj.ann; a.div_mon=a.div_mon!=null?a.div_mon:(D.div_proj&&D.div_proj.mon!=null?D.div_proj.mon:r2(a.div_ann/12));
+      const pubApy=avgSchwabYield(a.bal,a.div_ann); PUBAPY.schwab=pubApy;
+      const sv=loadSchwab();
+      if((sv.driver==='mon'||sv.driver==='ann')&&isFinite(+sv.ann)){
+        a.ann=r2(+sv.ann); a.mon=r2(sv.mon!=null&&isFinite(+sv.mon)?+sv.mon:a.ann/12); a.apy=a.bal?r2(a.ann/a.bal*100):0;
+      }else if(sv.driver==='apy'&&isFinite(+sv.apy)){
+        a.apy=+sv.apy; a.ann=r2(a.bal*a.apy/100); a.mon=r2(a.ann/12);
+      }else if(ea.schwab!=null&&isFinite(+ea.schwab)&&+ea.schwab!==pubApy){
+        a.apy=+ea.schwab; a.ann=r2(a.bal*a.apy/100); a.mon=r2(a.ann/12);
+      }else{
+        a.apy=pubApy; a.ann=r2(+a.div_ann||0); a.mon=r2(a.div_mon!=null?+a.div_mon:a.ann/12);
+      }
+      a.income='dividends';
     } else if(a.noint){ a.apy=0; a.ann=0; a.mon=0; } else { a.ann=r2(a.bal*a.apy/100); a.mon=r2(a.ann/12); }
   });
   const T=D.tot;T.bal=r2(D.acc.reduce((s,a)=>s+a.bal,0));T.ann=r2(D.acc.reduce((s,a)=>s+a.ann,0));T.mon=r2(T.ann/12);T.apy=T.bal?r2(T.ann/T.bal*100):0;
@@ -189,13 +226,24 @@ function hint(msg){const el=document.getElementById('editHint');if(el)el.textCon
 function saveEdits(){
   const e=loadEdits(),ea=loadApy(),custom=loadCustom();
   document.querySelectorAll('input.bal').forEach(inp=>{const v=parseFloat(String(inp.value).replace(/[$,]/g,''));if(!isFinite(v))return;const c=custom.find(x=>x.k===inp.dataset.k);if(c)c.bal=v;else e[inp.dataset.k]=v});
-  document.querySelectorAll('input.apy').forEach(inp=>{const v=parseFloat(String(inp.value).replace(/[%,\s]/g,''));const k=inp.dataset.k;if(!isFinite(v))return;const c=custom.find(x=>x.k===k);if(c){c.apy=v;return}if(PUBAPY[k]!=null&&v===PUBAPY[k])delete ea[k];else ea[k]=v});
+  document.querySelectorAll('input.apy').forEach(inp=>{const v=parseFloat(String(inp.value).replace(/[%,\s]/g,''));const k=inp.dataset.k;if(!isFinite(v))return;const c=custom.find(x=>x.k===k);if(c){c.apy=v;return}if(k==='schwab'){const cur=D.acc.find(a=>a.k==='schwab');if(cur&&r2(v)!==r2(cur.apy)){saveSchwabEdit('apy',v);ea.schwab=v}return}if(PUBAPY[k]!=null&&v===PUBAPY[k])delete ea[k];else ea[k]=v});
   localStorage.setItem(LS,JSON.stringify(e));localStorage.setItem(LSA,JSON.stringify(ea));localStorage.setItem(LSC,JSON.stringify(custom));
   applyEdits();hint('Saved locally · '+new Date().toLocaleString());render();
+}
+function saveSchwabEdit(driver,raw){
+  const v=parseFloat(String(raw).replace(/[$,%\s]/g,''));if(!isFinite(v))return;
+  const schwab=D.acc.find(a=>a.k==='schwab');const bal=schwab?+schwab.bal:0;
+  let mon,ann,apy;
+  if(driver==='mon'){mon=r2(v);ann=r2(mon*12);apy=bal?r2(ann/bal*100):0}
+  else if(driver==='ann'){ann=r2(v);mon=r2(ann/12);apy=bal?r2(ann/bal*100):0}
+  else{apy=v;ann=r2(bal*apy/100);mon=r2(ann/12)}
+  localStorage.setItem(LSS,JSON.stringify({driver,mon,ann,apy}));
+  const ea=loadApy();ea.schwab=apy;localStorage.setItem(LSA,JSON.stringify(ea));
 }
 function setPubApy(k){
   if(PUBAPY[k]==null)return;
   const ea=loadApy();delete ea[k];localStorage.setItem(LSA,JSON.stringify(ea));
+  if(k==='schwab')localStorage.removeItem(LSS);
   applyEdits();hint('APY set to published '+PUBAPY[k]+'% · '+new Date().toLocaleString());render();
 }
 function closeModal(){const a=document.getElementById('addModal'),c=document.getElementById('confirmModal');if(a)a.hidden=true;if(c)c.hidden=true}
@@ -302,19 +350,20 @@ function render(){const A=D.acc,T=D.tot,nm=Object.fromEntries(A.map(a=>[a.k,a.na
  if(document.getElementById('liabCards'))document.getElementById('liabCards').innerHTML=card('Total credit card liabilities',ccTot,`Updated with account balances`,'',1)+card('Cards with balance',((cc.rows)||[]).filter(r=>r[1]>0).length,`of ${((cc.rows)||[]).length} linked cards`)+card('Largest balance',Math.max(0,...((cc.rows)||[]).map(r=>r[1])),((cc.rows)||[]).slice().sort((a,b)=>b[1]-a[1])[0]?.[0]||'—');
  if(document.getElementById('tLiab')&&cc.rows)tbl('tLiab',['Card','Balance owed'],cc.rows.map(r=>[r[0],M(r[1])]),['TOTAL',M(ccTot)]);
  document.getElementById('acards').innerHTML=A.map(a=>{const lab=a.income==='dividends'?`proj dividends · Schwab Investment Income${a.div_asof||(D.div_proj&&D.div_proj.asof)?' · as of '+(a.div_asof||D.div_proj.asof):''}`:(a.noint?'cash value · no interest':`${a.apy}% APY`); const sub=a.noint?'Counted in asset total · excluded from interest':a.income==='dividends'?`${$(a.mon)}/mo · ${$(a.ann)}/yr projected`:`${$(a.mon)}/mo · ${$(a.ann)}/yr interest`; const del=`<button type="button" class="delbtn" data-k="${a.k}" title="Remove ${esc(a.name)}" aria-label="Remove ${esc(a.name)}">×</button>`; return card(`<span class="dot" style="background:${colorFor(a.k)}"></span>${esc(a.name)} · ${lab}`,a.bal,sub,bar(T.bal?a.bal/T.bal*100:0,colorFor(a.k))+del);}).join('');
- tbl('tAcc',['Account','Balance','APY / yield','Monthly income','Annual income','Share of savings',''],A.map(a=>{const pub=(!a.noint&&a.k!=='schwab'&&PUBAPY[a.k]!=null)?`<button type="button" class="pubbtn" data-k="${a.k}"${a.apy===PUBAPY[a.k]?' disabled':''} title="Set to published ${PUBAPY[a.k]}%">Published</button>`:''; const apyCell=a.noint?{v:'—',d:0}:{v:`<input class="apy" data-k="${a.k}" type="text" inputmode="decimal" value="${a.apy}">%${pub}`,c:'ed',d:a.apy}; return [`<span class="dot" style="background:${colorFor(a.k)}"></span>${esc(a.name)}`,{v:`<input class="bal" data-k="${a.k}" type="text" inputmode="decimal" value="${a.bal.toLocaleString('en-US',{maximumFractionDigits:2})}">`,c:'ed',d:a.bal},apyCell,M(a.mon),M(a.ann),N(T.bal?r2(a.bal/T.bal*100):0,'%'),{v:`<button type="button" class="delbtn" data-k="${a.k}" title="Remove ${esc(a.name)}" aria-label="Remove ${esc(a.name)}">×</button>`,c:'act'}]}),['TOTAL',M(T.bal),N(T.apy,'%'),M(T.mon),M(T.ann),N(100,'%'),'']);
+ tbl('tAcc',['Account','Balance','APY / yield','Monthly income','Annual income','Share of savings',''],A.map(a=>{const pub=(!a.noint&&PUBAPY[a.k]!=null)?`<button type="button" class="pubbtn" data-k="${a.k}"${r2(a.apy)===r2(PUBAPY[a.k])?' disabled':''} title="Set to published ${PUBAPY[a.k]}%">Published</button>`:''; const apyVal=(isNwm(a)||a.k==='schwab')?Number(a.apy||0).toFixed(2):a.apy; const apyCell=a.noint?{v:'—',d:0}:{v:`<input class="apy" data-k="${a.k}" type="text" inputmode="decimal" value="${apyVal}">%${pub}`,c:'ed',d:a.apy}; const monCell=a.k==='schwab'?{v:`<input class="inc" data-k="schwab" data-f="mon" type="text" inputmode="decimal" value="${Number(a.mon||0).toFixed(2)}">`,c:'ed',d:a.mon}:M(a.mon); const annCell=a.k==='schwab'?{v:`<input class="inc" data-k="schwab" data-f="ann" type="text" inputmode="decimal" value="${Number(a.ann||0).toFixed(2)}">`,c:'ed',d:a.ann}:M(a.ann); return [`<span class="dot" style="background:${colorFor(a.k)}"></span>${esc(a.name)}`,{v:`<input class="bal" data-k="${a.k}" type="text" inputmode="decimal" value="${a.bal.toLocaleString('en-US',{maximumFractionDigits:2})}">`,c:'ed',d:a.bal},apyCell,monCell,annCell,N(T.bal?r2(a.bal/T.bal*100):0,'%'),{v:`<button type="button" class="delbtn" data-k="${a.k}" title="Remove ${esc(a.name)}" aria-label="Remove ${esc(a.name)}">×</button>`,c:'act'}]}),['TOTAL',M(T.bal),N(T.apy,'%'),M(T.mon),M(T.ann),N(100,'%'),'']);
  const lab=s=>MO[+s.slice(5,7)-1]+' '+s.slice(0,4);
 
  if(D.tax){const by={};D.tax.forEach(r=>{by[r[0]]=(by[r[0]]||0)+r[2]});const yrs=Object.keys(by).map(Number).sort((a,b)=>b-a);tbl('tTax',['Year','Interest earned'],yrs.map(y=>[y,M(by[y])]),['TOTAL',M(yrs.reduce((s,y)=>s+by[y],0))]);}
  const IAa=IA();tbl('tHist',['Month',...IAa.map(a=>a.income==='dividends'?a.name+' dividends':a.name+' interest'),'Total income','Cumulative'],D.hist.map(r=>[{v:lab(r[0]),d:Date.parse(r[0])},...r.slice(1).map(M)]),['TOTAL',...IAa.map((a,i)=>M(sum(D.hist.map(r=>r[1+i])))),M(D.ytd),'—']);
  if(document.getElementById('cCash')&&D.cash_hist){cashBars('cCash',D.cash_hist);tbl('tCash',['Month','Cash held'],D.cash_hist.map(r=>[{v:lab(r[0]),d:Date.parse(r[0])},M(r[1])]),['AVG / NOW',M(D.cash_tot||0)]);}
  document.querySelectorAll('input.bal,input.apy').forEach(i=>i.addEventListener('change',saveEdits));
+ document.querySelectorAll('input.inc').forEach(i=>i.addEventListener('change',()=>{saveSchwabEdit(i.dataset.f,i.value);applyEdits();hint('Saved locally · '+new Date().toLocaleString());render()}));
  document.querySelectorAll('button.pubbtn').forEach(b=>b.addEventListener('click',ev=>{ev.preventDefault();if(!b.disabled)setPubApy(b.dataset.k)}));
  document.querySelectorAll('button.delbtn').forEach(b=>b.addEventListener('click',ev=>{ev.preventDefault();ev.stopPropagation();askDelete(b.dataset.k)}));
  renderHiddenBar();
  fx();}
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
-async function go(e){e.preventDefault();try{const pw=document.getElementById('pw').value;D=await decrypt(pw);sessionStorage.svpw=pw;PUBACC=D.acc.map(a=>Object.assign({},a));PUBACC.forEach(a=>{if(a.k==='schwab')a.apy=0;PUBAPY[a.k]=a.apy});applyEdits();}catch(x){document.getElementById('err').textContent='Wrong password';return;}
+async function go(e){e.preventDefault();try{const pw=document.getElementById('pw').value;D=await decrypt(pw);sessionStorage.svpw=pw;PUBACC=D.acc.map(a=>Object.assign({},a));PUBACC.forEach(a=>{if(a.k==='schwab'){const ann=a.div_ann!=null?a.div_ann:(D.div_proj&&D.div_proj.ann);a.apy=avgSchwabYield(a.bal,ann)}if(isNwm(a)){a.noint=false;a.apy=5}PUBAPY[a.k]=a.apy});applyEdits();}catch(x){document.getElementById('err').textContent='Wrong password';return;}
  document.getElementById('gate').remove();document.getElementById('app').style.display='';document.getElementById('gen').textContent='Updated '+D.generated;render();}
 if(sessionStorage.svpw){document.getElementById('pw').value=sessionStorage.svpw;go(new Event('submit'));}
 </script><!--SORTABLE-START--><script>
